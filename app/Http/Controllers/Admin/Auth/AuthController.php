@@ -3,17 +3,13 @@
 namespace App\Http\Controllers\Admin\Auth;
 
 use App\Http\Controllers\Controller;
-use App\Models\Admin;
-use App\Models\User;
-use Brian2694\Toastr\Facades\Toastr;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\RateLimiter;
-use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rules\Password as PasswordRule;
+use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
@@ -22,184 +18,70 @@ class AuthController extends Controller
         return view('admin.auth.login');
     }
 
-    // public function login(Request $request)
-    // {
-    //     /* ----------------------------
-    //  | Validate Input
-    //  -----------------------------*/
-    //     $request->validate([
-    //         'email'    => ['required', 'email'],
-    //         'password' => ['required', 'string', 'min:6'],
-    //     ]);
-
-    //     /* ----------------------------
-    //  | Rate Limiting
-    //  -----------------------------*/
-    //     $key = Str::lower($request->email) . '|' . $request->ip();
-
-    //     if (RateLimiter::tooManyAttempts($key, 5)) {
-    //         Toastr::error('Too many login attempts. Try again later.');
-    //         return back();
-    //     }
-
-    //     /* ----------------------------
-    //  | Remember Me Flag
-    //  -----------------------------*/
-    //     // $remember = $request->boolean('remember');
-
-    //     /* ----------------------------
-    //  | Attempt Login
-    //  -----------------------------*/
-
-
-    //     if (Auth::guard('web')->attempt(
-    //         [
-    //             'email'  => $request->email,
-    //             'password' => $request->password,
-    //             'status' => 1
-    //         ],
-    //         // $remember
-    //     )) {
-
-
-    //         RateLimiter::clear($key);
-    //         $request->session()->regenerate();
-
-    //         Toastr::success('Welcome back!');
-    //         return redirect()->route('admin.dashboard');
-    //     }
-
-    //     RateLimiter::hit($key, 60);
-
-    //     Toastr::error('Invalid email or password');
-    //     return back()->withInput($request->only('email'));
-    // }
-
-
     public function login(Request $request)
     {
-        $validator = Validator::make($request->all(), [
-            'email'    => 'required|email',
-            'password' => 'required|min:8',
-        ]);
-
-        if ($validator->fails()) {
-            return response()->json([
-                'status' => false,
-                'errors' => $validator->errors(),
-            ], 422);
-        }
-
-        $key = Str::lower($request->email) . '|' . $request->ip();
+        $data = $request->validate(['email' => 'required|email', 'password' => 'required|string']);
+        $key = 'login|'.Str::lower($data['email']).'|'.$request->ip();
 
         if (RateLimiter::tooManyAttempts($key, 5)) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Too many login attempts. Try again later.',
-            ], 429);
+            throw ValidationException::withMessages(['email' => 'Too many login attempts. Try again in '.RateLimiter::availableIn($key).' seconds.']);
         }
 
-        if (Auth::guard('web')->attempt([
-            'email' => $request->email,
-            'password' => $request->password,
-            'status' => 1,
-        ])) {
-
-            RateLimiter::clear($key);
-            $request->session()->regenerate();
-
-            return response()->json([
-                'status' => true,
-                'message' => 'Login successful.',
-                'redirect' => route('admin.dashboard'),
-            ]);
+        if (! Auth::guard('web')->attempt($data + ['status' => 1], $request->boolean('remember'))) {
+            RateLimiter::hit($key, 60);
+            throw ValidationException::withMessages(['email' => 'Invalid email or password.']);
         }
 
-        RateLimiter::hit($key, 60);
+        RateLimiter::clear($key);
+        $request->session()->regenerate();
 
-        return response()->json([
-            'status' => false,
-            'message' => 'Invalid email or password.',
-        ], 401);
+        return redirect()->intended(route('admin.dashboard'));
     }
-    public function logout()
+
+    public function logout(Request $request)
     {
         Auth::guard('web')->logout();
-        Toastr::success('Logged out successfully');
-        return redirect()->route('admin.login');
-    }
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
 
+        return redirect()->route('admin.login')->with('success', 'Logged out successfully.');
+    }
 
     public function showLinkRequestForm()
     {
         return view('admin.auth.forgot-password');
     }
 
-    // Send reset link
     public function sendResetLinkEmail(Request $request)
     {
         $request->validate(['email' => 'required|email']);
+        Password::sendResetLink($request->only('email'));
 
-        $admin = User::where('email', $request->email)->first();
-
-        if (!$admin) {
-            return back()->withErrors(['email' => 'This email is not registered as an admin']);
-        }
-
-        $token = Str::random(64);
-
-
-        DB::table('admin_password_resets')->insert([
-            'email' => $request->email,
-            'token' => $token,
-            'created_at' => now()
-        ]);
-
-        // Send email
-        Mail::send('admin.auth.emails.reset-link', ['token' => $token], function ($message) use ($request) {
-            $message->to($request->email);
-            $message->subject('Admin Password Reset');
-        });
-        Toastr::success('Password reset link sent to your email!');
-
-        return back();
+        // Same answer whether or not the address exists, so accounts cannot be probed.
+        return back()->with('success', 'If that address belongs to an account, a reset link has been sent.');
     }
 
-    // Show reset password form
-    public function showResetForm($token)
+    public function showResetForm(Request $request, string $token)
     {
-        $email = DB::table('admin_password_resets')->where('token', $token)->first();
-        return view('admin.auth.reset-password', [
-            'token' => $token,
-            'email' => $email
-        ]);
+        return view('admin.auth.reset-password', ['token' => $token, 'email' => $request->query('email')]);
     }
 
-    // Reset password submit
     public function reset(Request $request)
     {
-        $request->validate([
-            'email'    => 'required|email',
-            'password' => 'required|min:6|confirmed',
+        $data = $request->validate([
+            'token' => 'required',
+            'email' => 'required|email',
+            'password' => ['required', 'confirmed', PasswordRule::min(8)->letters()->numbers()],
         ]);
 
-        $resetData = DB::table('admin_password_resets')->where([
-            'email' => $request->email,
-            'token' => $request->token,
-        ])->first();
+        $status = Password::reset($data + ['password_confirmation' => $request->password_confirmation], function ($user, $password) {
+            $user->forceFill(['password' => $password, 'remember_token' => Str::random(60)])->save();
+        });
 
-        if (!$resetData) {
-            return back()->withErrors(['email' => 'Invalid token or email.']);
+        if ($status !== Password::PASSWORD_RESET) {
+            throw ValidationException::withMessages(['email' => __($status)]);
         }
 
-        User::where('email', $request->email)->update([
-            'password' => bcrypt($request->password),
-        ]);
-
-        // Delete reset token
-        DB::table('admin_password_resets')->where('email', $request->email)->delete();
-        Toastr::success('Password has been reset successfully!');
-
-        return redirect()->route('admin.login');
+        return redirect()->route('admin.login')->with('success', 'Password has been reset.');
     }
 }

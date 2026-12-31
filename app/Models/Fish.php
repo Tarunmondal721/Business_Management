@@ -2,17 +2,22 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\BelongsToCompany;
+use App\Models\Concerns\Auditable;
 use Illuminate\Database\Eloquent\Model;
 
 class Fish extends Model
 {
-    protected $guarded = [];
+    use BelongsToCompany, Auditable;
+
     protected $table = 'fishs';
+    protected $guarded = [];
 
-
-    public function ScopeGetBystatus($query)
+    public function scopeActive($q)
     {
-        return $query->where('status', 1);
+        return $q->where('status', 1);
     }
 
+    public function scopeGetByStatus($q) { return $q->active(); }
+    public function lots() { return $this->hasMany(StockLot::class); }
 }
